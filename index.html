@@ -1,0 +1,87 @@
+<!doctype html><html lang="hi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Nexora Piper TTS Test</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f6f3;--fg:#17211c;--ac:#14684b;--line:#b9c4bd}
+@media(prefers-color-scheme:dark){:root{--bg:#101613;--fg:#e8eee9;--ac:#4cc295;--line:#3a4740}}
+body{font:17px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--fg);max-width:34rem;margin:auto;padding:16px}
+h1{font-size:1.3rem}label{display:block;margin-top:14px}
+textarea,select,input{width:100%;box-sizing:border-box;font:inherit;accent-color:var(--ac)}
+textarea,select{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:10px}
+.b{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:16px 0}
+button{font:inherit;padding:12px 0;border-radius:8px;border:1px solid var(--ac);background:none;color:var(--fg)}
+#play{background:var(--ac);color:var(--bg)}button:disabled{opacity:.4}
+progress{width:100%}pre{white-space:pre-wrap;font-size:.8rem;border-top:1px solid var(--line);padding-top:8px}
+</style></head><body>
+<h1>Nexora Piper TTS Test</h1>
+<label for="t">Text</label><textarea id="t" rows="6">नमस्ते, मैं Nexora हूँ। यह आवाज़ आपके फ़ोन पर ही बन रही है।</textarea>
+<label for="v">Voice</label><select id="v">
+<option value="hi/hi_IN/pratham/medium/hi_IN-pratham-medium">Hindi Male – Pratham</option>
+<option value="hi/hi_IN/priyamvada/medium/hi_IN-priyamvada-medium">Hindi Female – Priyamvada</option>
+<option value="en/en_US/john/medium/en_US-john-medium">English Male – John</option></select>
+<label for="s">Speed: <span id="sv">1.00</span>×</label><input id="s" type="range" min="0.7" max="1.5" step="0.05" value="1">
+<div class="b"><button id="play">Play</button><button id="pause" disabled>Pause</button><button id="resume" disabled>Resume</button><button id="stop" disabled>Stop</button></div>
+<progress id="p" max="100" value="0" hidden></progress>
+<div id="m" role="status">तैयार</div>
+<pre id="log"></pre>
+<script>
+const $=id=>document.getElementById(id),audio=new Audio();
+let worker,run=0,state="idle",pending=new Map(),seq=0;
+const say=s=>$("m").textContent=s,log=s=>$("log").textContent+=s+"\n";
+function setState(s){state=s;$("pause").disabled=s!=="playing";$("resume").disabled=s!=="paused";$("stop").disabled=s==="idle";$("play").disabled=s!=="idle";$("v").disabled=s!=="idle"}
+function kill(reason){if(worker)worker.terminate();worker=null;pending.forEach(p=>p.no(Error(reason)));pending.clear()}
+function getWorker(){
+  if(worker)return worker;
+  worker=new Worker("worker.js");
+  worker.onmessage=({data:d})=>{
+    if(d.progress!=null){$("p").hidden=false;$("p").value=d.progress;say("Model download: "+d.progress+"% ("+d.mb+" MB)");return}
+    if(d.info){log(d.info);return}
+    const p=pending.get(d.id);if(!p)return;pending.delete(d.id);
+    d.error?p.no(Error(d.error)):p.ok(d.wav);
+  };
+  worker.onerror=e=>kill(e.message||"Engine बंद हो गया (शायद memory कम है)");
+  return worker;
+}
+const make=(voice,text)=>new Promise((ok,no)=>{const id=++seq;pending.set(id,{ok,no});getWorker().postMessage({id,voice,text})});
+function chunks(text){
+  return (text.match(/[^।.!?\n]+[।.!?]*/g)||[]).flatMap(s=>s.match(/.{1,200}(\s|$)|.{1,200}/g)||[]).map(s=>s.trim()).filter(s=>/[\p{L}\p{N}]/u.test(s));
+}
+function silence(){const b=new Uint8Array(844),d=new DataView(b.buffer),w=(o,s)=>[...s].forEach((c,i)=>b[o+i]=c.charCodeAt(0));
+  w(0,"RIFF");d.setUint32(4,836,true);w(8,"WAVEfmt ");d.setUint32(16,16,true);d.setUint16(20,1,true);d.setUint16(22,1,true);d.setUint32(24,8000,true);d.setUint32(28,16000,true);d.setUint16(32,2,true);d.setUint16(34,16,true);w(36,"data");d.setUint32(40,800,true);return new Blob([b],{type:"audio/wav"})}
+function start(){audio.playbackRate=+$("s").value;return audio.play().catch(e=>{if(e.name==="NotAllowedError"){setState("paused");say("आवाज़ तैयार है, Resume दबाएँ")}else if(e.name!=="AbortError")throw e})}
+function playBlob(blob,my){return new Promise((ok,no)=>{
+  if(my!==run)return ok();
+  const url=URL.createObjectURL(blob);audio.src=url;
+  audio.onended=()=>{URL.revokeObjectURL(url);ok()};
+  audio.onerror=()=>no(Error("Audio नहीं चला"));
+  if(state!=="paused")start().catch(no);
+})}
+$("play").onclick=async()=>{
+  const list=chunks($("t").value);if(!list.length)return say("पहले text लिखें");
+  const my=++run,voice=$("v").value;
+  audio.onended=null;audio.src=URL.createObjectURL(silence());audio.play().catch(()=>{});
+  setState("playing");say("आवाज़ बन रही है…");
+  try{
+    const t0=performance.now();let next=make(voice,list[0]);
+    for(let i=0;i<list.length;i++){
+      const wav=await next;if(my!==run)return;
+      if(i===0)log("पहली आवाज़: "+((performance.now()-t0)/1000).toFixed(1)+" s");
+      next=i+1<list.length?make(voice,list[i+1]):null;if(next)next.catch(()=>{});
+      $("p").hidden=true;if(state==="playing")say("वाक्य "+(i+1)+"/"+list.length);
+      await playBlob(wav,my);if(my!==run)return;
+    }
+    say("पूरा हुआ");setState("idle");
+  }catch(e){
+    if(my!==run)return;run++;audio.pause();kill("reset");setState("idle");$("p").hidden=true;
+    const mem=/memory|alloc|OOM/i.test(e.message);
+    say(mem?"Memory कम है। दूसरे apps और tabs बंद करके फिर Play दबाएँ।":"Error: "+e.message);log(e.message);
+  }
+};
+$("pause").onclick=()=>{setState("paused");audio.pause();say("रुका हुआ")};
+$("resume").onclick=()=>{setState("playing");say("चल रहा है");if(!audio.ended)start()};
+$("stop").onclick=()=>{run++;audio.onended=null;audio.pause();if(pending.size)kill("stopped");$("p").hidden=true;setState("idle");say("बंद")};
+$("s").oninput=()=>{$("sv").textContent=(+$("s").value).toFixed(2);audio.playbackRate=+$("s").value};
+log("Secure context: "+isSecureContext+" | RAM hint: "+(navigator.deviceMemory||"?")+" GB\n"+navigator.userAgent);
+if("serviceWorker"in navigator&&isSecureContext){
+  navigator.serviceWorker.register("sw.js").then(()=>navigator.serviceWorker.ready).then(()=>log("Offline engine: तैयार")).catch(e=>log("Offline setup fail: "+e.message));
+  if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
+}else log("Offline cache के लिए https link ज़रूरी है");
+</script></body></html>
